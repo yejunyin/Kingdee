@@ -118,6 +118,7 @@ namespace Ben.HL.Bill.BusinessPlugIn
             SetBaseDataNumber(billObj, "SupplierId", header.FSupplierId);
             SetBaseDataNumber(billObj, "SupplyId", header.FSupplyId);
             SetBaseDataNumber(billObj, "OwnerIdHead", header.FOwnerIdHead);
+            SetBaseDataNumber(billObj, "DemandOrgId", header.FDemandOrgId);
 
             DynamicObjectCollection financeRows = billObj["Receivefinance"] as DynamicObjectCollection;
             if (financeRows != null && financeRows.Count > 0)

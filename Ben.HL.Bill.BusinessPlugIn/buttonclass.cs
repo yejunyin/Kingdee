@@ -105,14 +105,22 @@ namespace Ben.HL.Bill.BusinessPlugIn
                         if (bomId > 0)
                         {
                             HashSet<string> designatorSet = new HashSet<string>();
+                            HashSet<long> cntrIdSet = new HashSet<long>();
                             HashSet<long> visitedBomIds = new HashSet<long>();
 
-                            GetDesignatorsFromBomChild(bomId, materialId, designatorSet, visitedBomIds);
+                            GetDesignatorsFromBomChild(bomId, materialId, designatorSet, cntrIdSet, visitedBomIds);
 
                             if (designatorSet.Count > 0)
                             {
                                 string designators = string.Join(",", designatorSet);
                                 row["F_BHD_Designator"] = designators;
+                                isUpdated = true;
+                            }
+
+                            if (cntrIdSet.Count > 0)
+                            {
+                                string cntrIds = string.Join(",", cntrIdSet.Select(id => id.ToString()));
+                                row["F_Cntr_ID"] = cntrIds;
                                 isUpdated = true;
                             }
                         }
@@ -121,6 +129,7 @@ namespace Ben.HL.Bill.BusinessPlugIn
                     if (isUpdated)
                     {
                         this.View.UpdateView("F_BHD_Designator"); // 刷新用料清单界面视图
+                        this.View.UpdateView("F_Cntr_ID");
                     }
                 }
             }
@@ -159,14 +168,28 @@ namespace Ben.HL.Bill.BusinessPlugIn
                 if (bomId > 0)
                 {
                     HashSet<string> designatorSet = new HashSet<string>();
+                    HashSet<long> cntrIdSet = new HashSet<long>();
                     HashSet<long> visitedBomIds = new HashSet<long>();
 
-                    GetDesignatorsFromBomChild(bomId, materialId, designatorSet, visitedBomIds);
+                    GetDesignatorsFromBomChild(bomId, materialId, designatorSet, cntrIdSet, visitedBomIds);
 
-                    if (designatorSet.Count > 0)
+                    if (designatorSet.Count > 0 || cntrIdSet.Count > 0)
                     {
-                        string designators = string.Join(",", designatorSet);
-                        string updateSql = $"UPDATE T_PRD_PPBOMENTRY SET F_BHD_DESIGNATOR = '{designators}' WHERE FENTRYID = {entryId}";
+                        List<string> setClauses = new List<string>();
+
+                        if (designatorSet.Count > 0)
+                        {
+                            string designators = string.Join(",", designatorSet);
+                            setClauses.Add($"F_BHD_DESIGNATOR = '{designators}'");
+                        }
+
+                        if (cntrIdSet.Count > 0)
+                        {
+                            string cntrIds = string.Join(",", cntrIdSet.Select(id => id.ToString()));
+                            setClauses.Add($"F_CNTR_ID = '{cntrIds}'");
+                        }
+
+                        string updateSql = $"UPDATE T_PRD_PPBOMENTRY SET {string.Join(", ", setClauses)} WHERE FENTRYID = {entryId}";
                         DBUtils.Execute(this.Context, updateSql);
                     }
                 }
@@ -179,7 +202,7 @@ namespace Ben.HL.Bill.BusinessPlugIn
             return DBUtils.ExecuteScalar<long>(this.Context, sql, 0, null);
         }
 
-        private void GetDesignatorsFromBomChild(long bomId, long targetMaterialId, HashSet<string> designatorSet, HashSet<long> visitedBomIds)
+        private void GetDesignatorsFromBomChild(long bomId, long targetMaterialId, HashSet<string> designatorSet, HashSet<long> cntrIdSet, HashSet<long> visitedBomIds)
         {
             if (bomId <= 0 || visitedBomIds.Contains(bomId)) return;
             visitedBomIds.Add(bomId);
@@ -188,7 +211,8 @@ namespace Ben.HL.Bill.BusinessPlugIn
                 SELECT 
                     C.FMATERIALID AS CHILD_MATERIALID,
                     C.FBOMID AS CHILD_BOMID,
-                    C.F_BHD_DESIGNATOR
+                    C.F_BHD_DESIGNATOR,
+                    C.F_CNTR_ID
                 FROM T_ENG_BOM B
                 INNER JOIN T_ENG_BOMCHILD C ON B.FID = C.FID
                 WHERE B.FID = {bomId}";
@@ -202,13 +226,26 @@ namespace Ben.HL.Bill.BusinessPlugIn
             {
                 long childMaterialId = Convert.ToInt64(row["CHILD_MATERIALID"]);
                 string designator = row["F_BHD_DESIGNATOR"] != null ? row["F_BHD_DESIGNATOR"].ToString().Trim() : "";
-
-                if (childMaterialId == targetMaterialId && !string.IsNullOrEmpty(designator))
+                long cntrId = 0;
+                object cntrIdObj = row["F_CNTR_ID"];
+                if (cntrIdObj != null && cntrIdObj != DBNull.Value)
                 {
-                    string[] parts = designator.Split(new char[] { ',', '，', ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                    foreach (var part in parts)
+                    long.TryParse(cntrIdObj.ToString(), out cntrId);
+                }
+
+                if (childMaterialId == targetMaterialId)
+                {
+                    if (!string.IsNullOrEmpty(designator))
                     {
-                        designatorSet.Add(part.Trim());
+                        string[] parts = designator.Split(new char[] { ',', '，', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                        foreach (var part in parts)
+                        {
+                            designatorSet.Add(part.Trim());
+                        }
+                    }
+                    if (cntrId > 0)
+                    {
+                        cntrIdSet.Add(cntrId);
                     }
                 }
 
@@ -226,7 +263,7 @@ namespace Ben.HL.Bill.BusinessPlugIn
 
             foreach (long childBomId in nextLevelBomIds)
             {
-                GetDesignatorsFromBomChild(childBomId, targetMaterialId, designatorSet, visitedBomIds);
+                GetDesignatorsFromBomChild(childBomId, targetMaterialId, designatorSet, cntrIdSet, visitedBomIds);
             }
         }
 
@@ -446,8 +483,8 @@ namespace Ben.HL.Bill.BusinessPlugIn
         }
 
         /// <summary>
-        /// 检查并标记首单：如果当前生产订单的物料在历史生产订单中未出现过，则在生产用料清单备注中标记"首单"
-        /// 标记表：T_PRD_PPBOM_L，标记字段：FDescription
+        /// 检查并标记首单：如果当前生产订单的物料在历史生产订单中未出现过，则在生产用料清单主表标记首单
+        /// 标记表：T_PRD_PPBOM，标记字段：Fisfirst
         /// </summary>
         private void CheckAndMarkFirstOrder()
         {
@@ -497,35 +534,9 @@ namespace Ben.HL.Bill.BusinessPlugIn
 
                 if (isFirstOrder)
                 {
-                    // 先查 T_PRD_PPBOM_L 是否有记录，没有则先 INSERT
-                    string parentFidSql = $"SELECT FID FROM T_PRD_PPBOM WHERE FMOID = {currentMoId}";
-                    long parentFid = DBUtils.ExecuteScalar<long>(this.Context, parentFidSql, 0, null);
-
-                    if (parentFid > 0)
-                    {
-                        string checkSql = $"SELECT COUNT(1) FROM T_PRD_PPBOM_L WHERE FID = {parentFid}";
-                        int exists = DBUtils.ExecuteScalar<int>(this.Context, checkSql, 0, null);
-
-                        if (exists == 0)
-                        {
-                            // 插入一条空记录（FID 关联主表，FPKID 取最大值+1，FLOCALEID 默认 0）
-                            string fpkidSql = "SELECT ISNULL(MAX(FPKID), 0) + 1 FROM T_PRD_PPBOM_L";
-                            long newFpkId = DBUtils.ExecuteScalar<long>(this.Context, fpkidSql, 0, null);
-                            string insertSql = $"INSERT INTO T_PRD_PPBOM_L(FPKID, FID, FLOCALEID) VALUES({newFpkId}, {parentFid}, 2052)";
-                            DBUtils.Execute(this.Context, insertSql);
-                        }
-
-                        // 更新备注
-                        string updateSql = $@"
-                            UPDATE T_PRD_PPBOM_L 
-                            SET FDescription = CASE 
-                                WHEN FDescription IS NULL OR FDescription = '' THEN '首单'
-                                WHEN FDescription LIKE '%首单%' THEN FDescription
-                                ELSE CONCAT(FDescription, ' 首单')
-                            END
-                            WHERE FID = {parentFid}";
-                        DBUtils.Execute(this.Context, updateSql);
-                    }
+                    // 直接在 T_PRD_PPBOM 主表上标记首单
+                    string updateSql = $"UPDATE T_PRD_PPBOM SET Fisfirst = '首单' WHERE FMOID = {currentMoId}";
+                    DBUtils.Execute(this.Context, updateSql);
                 }
             }
             catch (Exception ex)

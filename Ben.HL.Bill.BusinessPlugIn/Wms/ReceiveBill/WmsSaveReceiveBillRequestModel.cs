@@ -42,6 +42,7 @@ namespace Ben.HL.Bill.BusinessPlugIn
         public BaseDataModel FSupplyId { get; set; } = new BaseDataModel();
         public string FOwnerTypeIdHead { get; set; }
         public BaseDataModel FOwnerIdHead { get; set; } = new BaseDataModel();
+        public BaseDataModel FDemandOrgId { get; set; } = new BaseDataModel();
         public string F_PVCE_Combo { get; set; }
         public string FNote { get; set; }
         public FinanceEntityModel FinanceEntity { get; set; } = new FinanceEntityModel();

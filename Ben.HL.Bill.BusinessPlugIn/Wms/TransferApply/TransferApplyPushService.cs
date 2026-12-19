@@ -62,7 +62,7 @@ namespace Ben.HL.Bill.BusinessPlugIn
                     return true;
 
                 // 调入仓库
-                DynamicObject destStock = DynamicObjectHelper.TryGetBaseData(row, "DestStockId");
+                DynamicObject destStock = DynamicObjectHelper.TryGetBaseData(row, "FStockInId", "StockInId");
                 string destStockNumber = ReceiveBillPushService.GetValue(destStock, "Number");
                 if (string.Equals(destStockNumber, "2010", StringComparison.Ordinal))
                     return true;
