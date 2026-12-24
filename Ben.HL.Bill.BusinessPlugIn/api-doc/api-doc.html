@@ -75,6 +75,7 @@
 <li><a href="#api-transferdirect">直接调拨单推送 (STK_TransferDirect)</a></li>
 <li><a href="#api-prdreturn">生产退料单推送 (PRD_PPMRTBILL)</a></li>
 <li><a href="#api-purmtrlapp">退料申请单推送 (PUR_MRAPP)</a></li>
+<li><a href="#api-purmtrlreturn">采购退料单推送 (PUR_MRB)</a></li>
 <li><a href="#api-response">WMS 返回解析规则</a></li>
 <li><a href="#api-status">FWMSSTATUS 回写规则</a></li>
 </ol>
@@ -93,6 +94,7 @@
 <tr><td>5</td><td>直接调拨单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>STK_TransferApply 审核</td><td><span class="badge badge-warn">占位</span></td></tr>
 <tr><td>6</td><td>生产退料单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PRD_PPMRTBILL 审核</td><td><span class="badge badge-warn">占位</span></td></tr>
 <tr><td>7</td><td>退料申请单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PUR_MRAPP 审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
+<tr><td>8</td><td>采购退料单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PUR_MRB 保存/审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
 </table>
 </div>
 
@@ -559,8 +561,95 @@
 </table>
 </div>
 
-<!-- ==================== 9. WMS 返回解析 ==================== -->
-<h2 id="api-response">9. WMS 返回解析规则</h2>
+<!-- ==================== 9. 采购退料单 ==================== -->
+<h2 id="api-purmtrlreturn">9. 采购退料单推送 (PUR_MRB)</h2>
+
+<div class="api-header">
+<span class="method">POST</span>
+<span class="url">http://192.168.15.20:8081/prod-api/api/upperSystem/purchaseReturn/adjustQty</span>
+<span class="badge badge-post">JSON</span>
+</div>
+
+<p><strong>数据来源：</strong>采购退料单 (PUR_MRB) 保存/审核后推送。采用 WMS <code>ADJUST_QTY</code> 数量更正模式：只传"哪张收料通知单的哪个分录、原收货多少、更正后多少"，不重复推送完整单据。</p>
+
+<h4>推送前置条件（NeedPushWms）</h4>
+<ol>
+  <li>退料组织（库存组织，表头 <code>FStockOrgId</code>）编码为 <mark class="key">"102"</mark>；</li>
+  <li>分录物料在 <code>T_BD_MATERIALPRODUCE</code>（生产页签）下存在拣货仓库（<code>FPICKSTOCKID</code> → <code>T_BD_STOCK.FNUMBER</code>）为 <mark class="key">"2010"</mark> 的行。</li>
+</ol>
+
+<div class="callout">
+<strong>ID 口径（重要）：</strong>报文的 <code>FID</code>、<code>FBillNo</code>、分录 <code>FEntryID</code> 全部指向<strong>上游收料通知单</strong>，而不是退料单自身。
+<ul>
+  <li><code>FID</code> = 关联子表 <code>FPURMRBENTRY_Link</code> 的 <code>SBillId</code>（收料通知单表头内码）；</li>
+  <li><code>FBillNo</code> = 按该 <code>FID</code> 回查 <code>T_PUR_RECEIVE.FBillNo</code> 得到的收料通知单编号（查不到时兜底为退料单自身编号）；</li>
+  <li>分录 <code>FEntryID</code> = 关联子表的 <code>SId</code>（收料通知单分录内码）。</li>
+</ul>
+关联行集合键名为 <code>FPURMRBENTRY_Link</code>（注意是 <code>PURMRB</code> 而非 <code>PURRB</code>）。
+</div>
+
+<h4>数量计算规则</h4>
+<div class="table-wrap">
+<table>
+<tr><th>字段</th><th>取值来源</th></tr>
+<tr><td><code>FOldQty</code></td><td>按 <code>SId</code> 批量回查 <code>T_PUR_RECEIVEENTRY.FACTRECEIVEQTY</code>（原实际收货数量）</td></tr>
+<tr><td>本次退料数量</td><td>分录 <code>MRAPPQTY</code>（申请退料基本数量），兜底依次取 <code>BaseUnitQty</code>/<code>Qty</code>/<code>RealQty</code>/<code>AppQty</code></td></tr>
+<tr><td><code>FActReceiveQty</code></td><td><code>max(FOldQty - 本次退料数量, 0)</code></td></tr>
+</table>
+</div>
+
+<div class="callout">
+<strong>分录过滤：</strong>只推送仓库编码为 <mark class="key">"2010"</mark> 的分录（按 <code>FStockId</code>/<code>StockId</code>/<code>SendStockId</code>/<code>FSendStockId</code> 依次取编码）；取不到 <code>SId</code> 的分录直接跳过，不进入报文。
+</div>
+
+<h4>请求模型：PurMtrlReturnAppSaveRequestModel</h4>
+<div class="table-wrap">
+<table>
+<tr><th>字段</th><th>类型</th><th>说明</th><th>示例值</th></tr>
+<tr><td>RequestNo</td><td>string</td><td>请求流水号，格式 <code>ERP-ADJ-yyyyMMdd-HHmm</code>（幂等键，取当前时分兜底保证唯一）</td><td>"ERP-ADJ-20261224-1430"</td></tr>
+<tr><td>Action</td><td>string</td><td>固定为 <code>ADJUST_QTY</code>（数量更正）</td><td>"ADJUST_QTY"</td></tr>
+<tr><td>FID</td><td>long</td><td>上游收料通知单表头内码（关联行 <code>SBillId</code>）</td><td>173293</td></tr>
+<tr><td>FBillNo</td><td>string</td><td>上游收料通知单编号（按 FID 回查）</td><td>"SKTZD202612210001"</td></tr>
+<tr><td>Reason</td><td>string</td><td>更正原因，默认固定文案</td><td>"供应商更正送货数量"</td></tr>
+<tr><td>FDetailEntity</td><td>array</td><td>更正分录集合（见下表）</td><td>—</td></tr>
+</table>
+</div>
+
+<h5>更正分录 (FDetailEntity[])</h5>
+<div class="table-wrap">
+<table>
+<tr><th>字段</th><th>类型</th><th>说明</th></tr>
+<tr><td>FEntryID</td><td>int</td><td>收料通知单分录内码（关联行 <code>SId</code>），WMS 据此定位原收货分录</td></tr>
+<tr><td>FOldQty</td><td>decimal</td><td>原收货数量（回查 <code>T_PUR_RECEIVEENTRY.FACTRECEIVEQTY</code>）</td></tr>
+<tr><td>FActReceiveQty</td><td>decimal</td><td>更正后实际收货数量 = 原收货数量 - 本次退料数量（不小于 0）</td></tr>
+</table>
+</div>
+
+<h4>请求示例</h4>
+<pre><code>{
+  "RequestNo": "ERP-ADJ-20261224-1430",
+  "Action": "ADJUST_QTY",
+  "FID": 173293,
+  "FBillNo": "SKTZD202612210001",
+  "Reason": "供应商更正送货数量",
+  "FDetailEntity": [
+    { "FEntryID": 698409, "FOldQty": 100, "FActReceiveQty": 80 }
+  ]
+}</code></pre>
+
+<h4>涉及的公共业务服务</h4>
+<div class="table-wrap">
+<table>
+<tr><th>方法</th><th>说明</th></tr>
+<tr><td><code>NeedPushWms(billObj, ctx)</code></td><td>判断是否需要推送：退料组织=102 且存在拣货仓库 2010 的物料</td></tr>
+<tr><td><code>ExistsPickStock2010(billObj, ctx)</code></td><td>物料/库存组织取法与生产汇报单一致：先取基础资料 DynamicObject 再取其 Id</td></tr>
+<tr><td><code>BuildRequest(billObj, ctx)</code></td><td>组装 ADJUST_QTY 报文（FID/FBillNo 指向收料通知单）</td></tr>
+<tr><td><code>Serialize(value)</code></td><td>JSON 序列化（忽略 null 值）</td></tr>
+</table>
+</div>
+
+<!-- ==================== 10. WMS 返回解析 ==================== -->
+<h2 id="api-response">10. WMS 返回解析规则</h2>
 
 <p>WMS 接口返回遵循金蝶标准 Save 接口格式：</p>
 
@@ -586,8 +675,8 @@
   <li><strong>单据编号提取</strong>：优先取顶层 <code>Result.Number</code>；兜底取 <code>Result.ResponseStatus.SuccessEntitys[0].Number</code></li>
 </ol>
 
-<!-- ==================== 10. FWMSSTATUS 回写 ==================== -->
-<h2 id="api-status">10. FWMSSTATUS 回写规则</h2>
+<!-- ==================== 11. FWMSSTATUS 回写 ==================== -->
+<h2 id="api-status">11. FWMSSTATUS 回写规则</h2>
 
 <div class="callout">
 回写使用 <code>DBUtils.Execute</code> 直接执行原生 SQL UPDATE，绕过已审核单据的 DynamicObject 只读限制。SQL 中单引号转义为两个单引号。
@@ -613,7 +702,7 @@ SRM: [SRM返回结果]</code></pre>
 </div>
 
 <footer>
-<p>Ben.HL.Bill.BusinessPlugIn 接口文档 · 生成日期：2026-12-19</p>
+<p>Ben.HL.Bill.BusinessPlugIn 接口文档 · 生成日期：2026-12-19 · 最后更新：2026-12-24（新增采购退料单 PUR_MRB ADJUST_QTY 推送）</p>
 <p>目标平台：金蝶云星空 (Kingdee K3Cloud/BOS) · .NET Framework 4.8</p>
 <p>完整模型定义源码位于项目 <code>Wms/</code> 目录下各子文件夹的 *RequestModel.cs 文件中。</p>
 </footer>

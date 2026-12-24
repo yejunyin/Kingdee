@@ -109,6 +109,9 @@
     <Compile Include="Wms\PrdReportFin\PushPrdReportFinListToWMS.cs" />
     <Compile Include="Wms\PrdReportFin\PrdReportFinAuditOpServicePlugIn.cs" />
     <Compile Include="Wms\PurMtrlReturnApp\PushPurMtrlReturnAppToWMS.cs" />
+    <Compile Include="Wms\PurMtrlReturnApp\PushPurMtrlReturnListToWMS.cs" />
+    <Compile Include="Wms\PurMtrlReturnApp\PurMtrlReturnPushService.cs" />
+    <Compile Include="Wms\PurMtrlReturnApp\PurMtrlReturnSaveOpServicePlugIn.cs" />
     <Compile Include="Wms\PrdReportFin\PrdReportFinPushService.cs" />
     <Compile Include="Wms\ReceiveBill\ReceiveBillPushService.cs" />
     <Compile Include="Wms\ReceiveBill\WmsSaveReceiveBillRequestModel.cs" />
