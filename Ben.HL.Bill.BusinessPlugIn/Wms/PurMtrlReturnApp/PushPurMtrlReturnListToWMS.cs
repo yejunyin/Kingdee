@@ -63,12 +63,21 @@ namespace Ben.HL.Bill.BusinessPlugIn
                 string billNo = DynamicObjectHelper.GetValue(billObj, "BillNo");
                 try
                 {
-                    // 列表推送：判断分录物料是否存在拣货仓库2010（与操作服务插件口径一致）
+                    // 列表推送：判断分录物料是否存在拣货仓库2010，且上游单据为收料通知单
+                    // （与操作服务插件口径一致：组织102由元数据约束，列表侧只补这两条）
                     if (!PurMtrlReturnPushService.ExistsPickStock2010(billObj, this.Context))
                     {
                         skipCount++;
                         results.Add(string.Format("- {0} 跳过：物料无2010拣货仓", billNo));
                         _benLog.Info(string.Format("采购退料单(列表)跳过推送 BillNo={0}：物料无2010拣货仓", billNo));
+                        continue;
+                    }
+
+                    if (!PurMtrlReturnPushService.ExistsSrcReceiveLink(billObj))
+                    {
+                        skipCount++;
+                        results.Add(string.Format("- {0} 跳过：上游单据非收料通知单", billNo));
+                        _benLog.Info(string.Format("采购退料单(列表)跳过推送 BillNo={0}：上游单据非收料通知单", billNo));
                         continue;
                     }
 

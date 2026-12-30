@@ -251,11 +251,19 @@ namespace Ben.HL.Bill.BusinessPlugIn
             string destStockNumber = DynamicObjectHelper.GetBaseNumber(row, "FStockInId", "StockInId");
             entry.FDestStockId.FNumber = destStockNumber;
 
-            // 调出货位
-            string srcStockLocNumber = DynamicObjectHelper.GetBaseNumber(row, "FStockLocId", "StockLocId");
+            // 调出货位：货位是自定义辅助资料组合(BD_FLEXVALUESDETAIL)，结构为
+            //   row.StockLocId (BD_FLEXVALUESDETAIL)
+            //     └─ F100002 (FLEXVALUESENTRY, 具体货位辅助资料)
+            //          └─ Number = "03-02-01"
+            // 不能直接 GetBaseNumber(row, "StockLocId")，因为外层对象没有 Number 字段，
+            // 必须穿透到 F100002 那一层取 Number。
+            DynamicObject srcStockLoc = DynamicObjectHelper.TryGetBaseData(row, "FStockLocId", "StockLocId");
+            string srcStockLocNumber = DynamicObjectHelper.GetBaseNumber(srcStockLoc, "F100002");
             if (!string.IsNullOrWhiteSpace(srcStockLocNumber))
             {
-                entry.FSrcStockLocId["FSRCSTOCKLOCID__FF100004"] = new BaseDataModel { FNumber = srcStockLocNumber };
+                // 调拨单(STK_TransferDirect)上货位是嵌套辅助资料字段，Key 规则为
+                //   上层字段Key(__)下层辅助资料字段Key，例如 FSRCSTOCKLOCID__FF100002
+                entry.FSrcStockLocId["FSRCSTOCKLOCID__FF100002"] = new BaseDataModel { FNumber = srcStockLocNumber };
             }
 
             // 库存状态

@@ -72,7 +72,7 @@
 </li>
 <li><a href="#api-prdinstock">生产入库单推送 (PRD_InStock)</a></li>
 <li><a href="#api-misdelivery">其他出库单推送 (STK_MisDelivery)</a></li>
-<li><a href="#api-transferdirect">直接调拨单推送 (STK_TransferDirect)</a></li>
+<li><a href="#api-transferdirect">调拨申请单审核推送 (STK_TransferApply)</a></li>
 <li><a href="#api-prdreturn">生产退料单推送 (PRD_PPMRTBILL)</a></li>
 <li><a href="#api-purmtrlapp">退料申请单推送 (PUR_MRAPP)</a></li>
 <li><a href="#api-purmtrlreturn">采购退料单推送 (PUR_MRB)</a></li>
@@ -91,7 +91,7 @@
 <tr><td>2</td><td>收料通知单同步</td><td>SOAP XML</td><td>SRM</td><td>PUR_ReceiveBill 审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
 <tr><td>3</td><td>生产入库单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PRD_MORPT 审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
 <tr><td>4</td><td>其他出库单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>STK_OutStockApply 审核</td><td><span class="badge badge-warn">占位</span></td></tr>
-<tr><td>5</td><td>直接调拨单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>STK_TransferApply 审核</td><td><span class="badge badge-warn">占位</span></td></tr>
+<tr><td>5</td><td>调拨申请单审核推送</td><td>HTTP POST JSON</td><td>WMS</td><td>STK_TransferApply 审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
 <tr><td>6</td><td>生产退料单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PRD_PPMRTBILL 审核</td><td><span class="badge badge-warn">占位</span></td></tr>
 <tr><td>7</td><td>退料申请单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PUR_MRAPP 审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
 <tr><td>8</td><td>采购退料单推送</td><td>HTTP POST JSON</td><td>WMS</td><td>PUR_MRB 保存/审核</td><td><span class="badge badge-ok">已配置</span></td></tr>
@@ -296,7 +296,7 @@
 
 <div class="api-header">
 <span class="method">POST</span>
-<span class="url">http://192.168.15.20:8081/prod-api/api/upperSystem/productionInstock/push</span>
+<span class="url">http://192.168.15.20:8081/prod-api/api/upperSystem/semiProductReportIn/push</span>
 <span class="badge badge-post">JSON</span>
 </div>
 
@@ -397,20 +397,49 @@
 </table>
 </div>
 
-<!-- ==================== 6. 直接调拨单 ==================== -->
-<h2 id="api-transferdirect">6. 直接调拨单推送 (STK_TransferDirect)</h2>
+<!-- ==================== 6. 调拨申请单审核推送 ==================== -->
+<h2 id="api-transferdirect">6. 调拨申请单审核推送 (STK_TransferApply)</h2>
 
 <div class="api-header">
 <span class="method">POST</span>
 <span class="url">http://192.168.15.20:8081/prod-api/api/upperSystem/transferOutbound/push</span>
 <span class="badge badge-post">JSON</span>
-<span class="badge badge-warn">占位地址</span>
 </div>
 
-<p><strong>数据来源：</strong>调拨申请单 (STK_TransferApply) 审核后推送。<br>
-<strong>特殊逻辑：</strong>调拨申请单的单据类型与直接调拨单独立，需通过映射转换（如 DBSD01_SYS → ZJDB01_SYS）。</p>
+<h4>插件与触发关系</h4>
+<p>本接口由<strong>调拨申请单 (STK_TransferApply) 的审核操作</strong>触发，而非直接调拨单本身。审核事务提交后，插件把调拨申请单数据组装成<strong>直接调拨单 (STK_TransferDirect) 保存报文</strong>推送 WMS，WMS 收到后回推 K3Cloud Save 接口生成调拨单。</p>
 
-<h4>表头字段 (Model) — 核心字段</h4>
+<div class="table-wrap">
+<table>
+<tr><th>组成</th><th>文件</th><th>说明</th></tr>
+<tr><td>审核操作服务插件</td><td><code>TransferApplyAuditOpServicePlugIn.cs</code></td><td>继承 <code>AbstractOperationServicePlugIn</code>，挂在 Audit 操作 <code>AfterExecuteOperationTransaction</code> 上，覆盖单张/列表/API 所有审核入口</td></tr>
+<tr><td>公共业务服务</td><td><code>TransferApplyPushService.cs</code></td><td>判断是否推送、组装调拨单报文、回填 WMS 单号链接字段</td></tr>
+<tr><td>请求模型</td><td><code>TransferDirectSaveRequestModel.cs</code></td><td>直接调拨单保存报文结构</td></tr>
+</table>
+</div>
+
+<h4>推送流程（审核插件）</h4>
+<ol>
+  <li>从操作结果收集单据主键，用 <code>BusinessDataServiceHelper.Load</code> 重新加载完整 <code>DynamicObject</code>（保证分录/基础资料齐全）；</li>
+  <li>逐张判断 <code>ExistsWmsStock</code>：分录中<strong>存在仓库编号为 2010 的行</strong>才推送，否则跳过并记录；</li>
+  <li><code>BuildTransferDirectRequest</code> 组装报文，无有效物料分录则跳过；</li>
+  <li>调 <code>WmsTransferApplyApiUrl</code> 推送，解析返回 <code>IsSuccess</code> 与新生成单号；</li>
+  <li>按 2010 仓在调拨中的角色回填链接字段（见下）；</li>
+  <li>汇总弹窗展示"成功/失败/跳过"张数。</li>
+</ol>
+
+<div class="callout">
+<strong>特殊逻辑（单据类型映射）：</strong>调拨申请单与直接调拨单的单据类型体系完全独立，编码不可复用，须按映射表转换，未知类型回退标准直接调拨单 <code>ZJDB01_SYS</code>：<br>
+<code>DBSD01_SYS → ZJDB01_SYS</code>（标准）、<code>DBSD02_SYS → ZJDB05_SYS</code>（VMI）、<code>DBSD03_SYS → ZJDB04_SYS</code>（库存调拨）。
+</div>
+
+<div class="callout">
+<strong>WMS 单号回填规则（SaveTransferApplyWmsLinks）：</strong>直接拼 SQL UPDATE <code>T_STK_STKTRANSFERAPP</code>（绕过只读校验），按 2010 仓角色回写 WMS 新生成的调拨单号：<br>
+· 2010 为<strong>调出仓</strong> → 回写 <code>FLKDELIVERYORDERID</code>（出库关联）；<br>
+· 2010 为<strong>调入仓</strong> → 回写 <code>FLKENTRYORDERID</code>（入库关联）。
+</div>
+
+<h4>报文表头字段 (Model)</h4>
 <div class="table-wrap">
 <table>
 <tr><th>字段</th><th>类型</th><th>默认值</th><th>说明</th></tr>
@@ -566,7 +595,7 @@
 
 <div class="api-header">
 <span class="method">POST</span>
-<span class="url">http://192.168.15.20:8081/prod-api/api/upperSystem/purchaseReturn/adjustQty</span>
+<span class="url">http://192.168.15.20:8081/prod-api/api/upperSystem/purchaseReceipt/adjust</span>
 <span class="badge badge-post">JSON</span>
 </div>
 

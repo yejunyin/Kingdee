@@ -29,6 +29,13 @@ namespace Ben.HL.Bill.BusinessPlugIn
                         return;
                     }
 
+                    // 只有上游单据为收料通知单的退料单才推送WMS
+                    if (!PurMtrlReturnPushService.ExistsSrcReceiveLink(billObj))
+                    {
+                        ShowClientMessage("上游单据非收料通知单，跳过推送WMS");
+                        return;
+                    }
+
                     PurMtrlReturnAppSaveRequestModel request = PurMtrlReturnPushService.BuildRequest(billObj, this.Context);
                     if (request.FDetailEntity.Count == 0)
                     {

@@ -22,7 +22,8 @@ namespace Ben.HL.Bill.BusinessPlugIn
         #region 判断是否需要推送WMS
 
         /// <summary>
-        /// 判断单据是否满足推送WMS条件：退料组织为102，且分录物料存在拣货仓库为2010的行
+        /// 判断单据是否满足推送WMS条件：退料组织为102，分录物料存在拣货仓库为2010的行，
+        /// 且退料单的上游单据是收料通知单（T_PUR_RECEIVE），非收料通知单来源不推送WMS
         /// </summary>
         public static bool NeedPushWms(DynamicObject billObj, Context ctx)
         {
@@ -34,7 +35,33 @@ namespace Ben.HL.Bill.BusinessPlugIn
                 return false;
             }
 
-            return ExistsPickStock2010(billObj, ctx);
+            if (!ExistsPickStock2010(billObj, ctx))
+            {
+                return false;
+            }
+
+            return ExistsSrcReceiveLink(billObj);
+        }
+
+        /// <summary>
+        /// 判断退料单分录是否存在上游单据为收料通知单（关联行 STableName = "T_PUR_RECEIVEENTRY"）的行。
+        /// 只有上游是收料通知单时，退料数量更正才有对应的原收货分录可定位，才允许推送WMS。
+        /// </summary>
+        public static bool ExistsSrcReceiveLink(DynamicObject billObj)
+        {
+            if (billObj == null) return false;
+
+            List<DynamicObject> rows = GetEntryRows(billObj);
+            foreach (DynamicObject row in rows)
+            {
+                if (row == null) continue;
+                DynamicObject receiveLink = GetReceiveLink(row);
+                if (receiveLink != null)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -84,8 +111,11 @@ namespace Ben.HL.Bill.BusinessPlugIn
         #region 构建请求模型（ADJUST_QTY 精简结构）
 
         /// <summary>
-        /// 构建采购退料单WMS请求（ADJUST_QTY 数量更正结构）：
-        /// 每个分录只带 FEntryID(收料单分录内码)、FOldQty(原收货数量)、FActReceiveQty(更正后数量)
+        /// 构建采购退料单WMS请求：
+        /// 仅取上游为收料通知单(T_PUR_RECEIVEENTRY)的分录行；
+        /// 每行按退料数量与原收料数量关系决定行级 Action：
+        /// 退料数量 = 收料数量 → CLOSE_LINE（只发 FEntryID，FOldQty/FActReceiveQty 不填）；
+        /// 否则 → ADJUST_QTY（带 FOldQty、FActReceiveQty=原收货-本次退料）。
         /// </summary>
         public static PurMtrlReturnAppSaveRequestModel BuildRequest(DynamicObject billObj, Context ctx)
         {
@@ -106,10 +136,9 @@ namespace Ben.HL.Bill.BusinessPlugIn
                 request.FBillNo = DynamicObjectHelper.GetValue(billObj, "BillNo");
             }
 
-            // 批量收集所有关联行的源单内码(SBillId/SId)，一次性回查收料通知单原收货数量
+            // 批量收集所有收料通知单关联行的源单分录内码(SId)，一次性回查收料通知单原收货数量
             Dictionary<long, decimal> oldQtyMap = LoadOldReceiveQtyMap(rows, ctx);
 
-            int seq = 1;
             foreach (DynamicObject row in rows)
             {
                 if (row == null) continue;
@@ -121,7 +150,11 @@ namespace Ben.HL.Bill.BusinessPlugIn
                     continue;
                 }
 
-                long srcEntryId = GetSrcEntryId(row);
+                // 只取上游为收料通知单的关联行，非收料通知单来源的行不推送
+                DynamicObject receiveLink = GetReceiveLink(row);
+                if (receiveLink == null) continue;
+
+                long srcEntryId = DynamicObjectHelper.GetLong(receiveLink, "SId");
                 if (srcEntryId <= 0) continue;
 
                 decimal oldQty;
@@ -132,17 +165,34 @@ namespace Ben.HL.Bill.BusinessPlugIn
 
                 // 本次退料数量（申请退料基本数量）
                 decimal returnQty = GetDecimal(row, "REPLENISHQTY", "KEAPAMTQTY", "RMREALQTY", "FBASEUNITQTY");
-                // 更正后实际收货 = 原收货 - 本次退料
-                decimal actQty = oldQty - returnQty;
-                if (actQty < 0) actQty = 0;
 
-                request.FDetailEntity.Add(new PurMtrlReturnAppEntryModel
+                var entry = new PurMtrlReturnAppEntryModel
                 {
-                    FEntryID = (int)srcEntryId,
-                    FOldQty = oldQty,
-                    FActReceiveQty = actQty
-                });
-                seq++;
+                    FEntryID = (int)srcEntryId
+                };
+
+                if (oldQty > 0 && returnQty >= oldQty)
+                {
+                    // 退料数量 = 收料数量（含大于的兜底）：整行关闭，数量字段不填
+                    entry.Action = "CLOSE_LINE";
+                }
+                else
+                {
+                    // 数量更正：更正后实际收货 = 原收货 - 本次退料
+                    decimal actQty = oldQty - returnQty;
+                    if (actQty < 0) actQty = 0;
+                    entry.Action = "ADJUST_QTY";
+                    entry.FOldQty = oldQty;
+                    entry.FActReceiveQty = actQty;
+                }
+
+                request.FDetailEntity.Add(entry);
+            }
+
+            // 表头 Action 取首行的行级动作（同一收料单下退料业务口径一致，按首行代表）
+            if (request.FDetailEntity.Count > 0)
+            {
+                request.Action = request.FDetailEntity[0].Action ?? "ADJUST_QTY";
             }
 
             return request;
@@ -287,25 +337,49 @@ namespace Ben.HL.Bill.BusinessPlugIn
         }
 
         /// <summary>
-        /// 从所有分录关联行里取上游收料通知单的表头内码(SBillId)，
-        /// 作为 WMS ADJUST_QTY 报文里的表头 FID。取到第一个非零值即返回，
-        /// 同一退料单通常只关联同一张收料通知单。
+        /// 取分录关联行中上游为收料通知单的那一行。
+        /// 判定规则（任一命中即可）：
+        ///   ① RuleId = "PUR_ReceiveBill-PUR_MRB"（收料单→退料单 下推转换规则）；
+        ///   ② STableName = "T_PUR_RECEIVEENTRY"（收料通知单分录物理表）。
+        /// 金蝶退料单可能关联采购订单等其他上游，只有收料通知单的关联行才用于WMS定位原收货分录。
         /// </summary>
+        private static DynamicObject GetReceiveLink(DynamicObject row)
+        {
+            if (row == null) return null;
+            DynamicObjectCollection links = DynamicObjectHelper.TryGetCollection(row, "FPURMRBENTRY_Link");
+            if (links == null) return null;
+
+            foreach (DynamicObject link in links)
+            {
+                if (link == null) continue;
+
+                string ruleId = DynamicObjectHelper.GetValue(link, "RuleId");
+                string stableName = DynamicObjectHelper.GetValue(link, "STableName");
+
+                bool isReceiveRule = string.Equals(ruleId, "PUR_ReceiveBill-PUR_MRB", StringComparison.OrdinalIgnoreCase);
+                bool isReceiveTable = string.Equals(stableName, "T_PUR_RECEIVEENTRY", StringComparison.OrdinalIgnoreCase);
+
+                if (isReceiveRule || isReceiveTable)
+                {
+                    return link;
+                }
+            }
+            return null;
+        }
+
         private static long GetSrcBillId(List<DynamicObject> rows)
         {
             if (rows == null) return 0;
             foreach (DynamicObject row in rows)
             {
                 if (row == null) continue;
-                DynamicObjectCollection links = DynamicObjectHelper.TryGetCollection(row, "FPURMRBENTRY_Link");
-                if (links == null) continue;
-                foreach (DynamicObject link in links)
+                // 只认收料通知单来源的表头内码，避免取到其他上游单据的 SBillId
+                DynamicObject link = GetReceiveLink(row);
+                if (link == null) continue;
+                long billId = DynamicObjectHelper.GetLong(link, "SBillId");
+                if (billId > 0)
                 {
-                    long billId = DynamicObjectHelper.GetLong(link, "SBillId");
-                    if (billId > 0)
-                    {
-                        return billId;
-                    }
+                    return billId;
                 }
             }
             return 0;

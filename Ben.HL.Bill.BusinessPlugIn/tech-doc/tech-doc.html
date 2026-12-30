@@ -67,9 +67,9 @@
     <li><a href="#m-receive">收料通知单 WMS+SRM 推送</a></li>
     <li><a href="#m-prdreport">生产汇报单 → 生产入库推送</a></li>
     <li><a href="#m-outstock">出库申请单推送</a></li>
-    <li><a href="#m-transfer">调拨申请单推送</a></li>
+    <li><a href="#m-transfer">调拨申请单审核推送</a></li>
     <li><a href="#m-prdreturn">生产退料单推送</a></li>
-    <li><a href="#m-purmtrl">退料申请单推送</a></li>
+    <li><a href="#m-purmtrl">采购退料单推送 (ADJUST_QTY)</a></li>
     <li><a href="#m-pickmtl">生产领料单智能分配转换插件</a></li>
     <li><a href="#m-ppbom">生产用料清单位号 + F_Cntr_ID 回填</a></li>
     <li><a href="#m-other">其他表单增强插件</a></li>
@@ -88,7 +88,7 @@
 <div class="card-grid">
   <div class="card">
     <h4>🏭 WMS 集成</h4>
-    <p>单据审核后自动推送至外部 WMS 仓储管理系统，覆盖收料、生产入库、出库、调拨、退料等 <strong>6 种单据类型</strong>。</p>
+    <p>单据审核后自动推送至外部 WMS 仓储管理系统，覆盖收料、生产入库、出库、调拨、退料等 <strong>6 种单据类型</strong>（其中采购退料单采用 ADJUST_QTY 数量更正模式）。</p>
   </div>
   <div class="card">
     <h4>🤝 SRM 集成</h4>
@@ -175,6 +175,7 @@ flowchart TB
         S2[PrdReportFinPushService]
         S3[OutStockApplyPushService]
         S4[TransferApplyPushService]
+        S5[PurMtrlReturnPushService]
     end
     subgraph 公共基础层
         C1[WmsApiClient - HTTP通信]
@@ -193,15 +194,20 @@ flowchart TB
     T3 --> S2
     T3 --> S3
     T3 --> S4
+    T1 --> S5
+    T2 --> S5
+    T3 --> S5
     S1 --> C1
     S2 --> C1
     S3 --> C1
     S4 --> C1
+    S5 --> C1
     C1 --> C2
     S1 --> M1
     S2 --> M1
     S3 --> M1
     S4 --> M1
+    S5 --> M1
     M1 --> M2
 </pre>
 <figcaption>图 2：插件分层架构</figcaption>
@@ -291,12 +297,19 @@ SRM: [返回结果]</code></pre>
 </div>
 
 <!-- 4.4 调拨申请单 -->
-<h3 id="m-transfer">4.4 调拨申请单 (STK_TransferApply) → 直接调拨单 (STK_TransferDirect)</h3>
+<h3 id="m-transfer">4.4 调拨申请单审核推送 (STK_TransferApply) → 直接调拨单 (STK_TransferDirect)</h3>
 
 <div class="card">
 <p><span class="badge badge-blue">WMS</span></p>
-<p>调拨申请单审核后推送 WMS。<strong>特殊逻辑</strong>：调拨申请单的单据类型体系与直接调拨单完全独立，需通过 <code>MapToTransferDirectBillType()</code> 进行映射（如 <code>DBSD01_SYS</code> → <code>ZJDB01_SYS</code>）。</p>
+<p>本模块由<strong>调拨申请单的审核操作</strong>触发（不是直接调拨单本身）：审核事务提交后组装 STK_TransferDirect 保存报文推送 WMS，WMS 回推 K3Cloud Save 接口生成调拨单。<strong>特殊逻辑</strong>：调拨申请单的单据类型体系与直接调拨单完全独立，需通过 <code>MapToTransferDirectBillType()</code> 进行映射（如 <code>DBSD01_SYS</code> → <code>ZJDB01_SYS</code>）。</p>
 </div>
+
+<h4>推送条件与回写</h4>
+<ul>
+  <li>仅当分录中<strong>存在仓库编号 2010 的行</strong>（<code>ExistsWmsStock</code>）才推送，否则跳过并记录</li>
+  <li>无有效物料分录（物料编码为空）的跳过</li>
+  <li>按 2010 仓角色回填 WMS 返回的调拨单号：<strong>调出仓</strong> → <code>FLKDELIVERYORDERID</code>；<strong>调入仓</strong> → <code>FLKENTRYORDERID</code>（SQL 直写 <code>T_STK_STKTRANSFERAPP</code> 绕过只读校验）</li>
+</ul>
 
 <div class="table-wrap">
 <table>
@@ -323,19 +336,45 @@ SRM: [返回结果]</code></pre>
 </table>
 </div>
 
-<!-- 4.6 退料申请单 -->
-<h3 id="m-purmtrl">4.6 退料申请单 (PUR_MRAPP)</h3>
+<!-- 4.6 采购退料单 -->
+<h3 id="m-purmtrl">4.6 采购退料单 (PUR_MRB) → WMS 数量更正</h3>
 
 <div class="card">
-<p><span class="badge badge-blue">WMS</span></p>
-<p>退料申请单审核后推送到 WMS，使用 <code>IntegrationConfig.WmsPurMtrlReturnApiUrl</code> 配置的地址。</p>
+<p><span class="badge badge-blue">WMS</span><span class="badge badge-green">ADJUST_QTY</span></p>
+<p>采购退料单保存/审核后推送 WMS，采用 <code>ADJUST_QTY</code>（数量更正）精简报文：<strong>不重复推送完整单据</strong>，只告诉 WMS"哪张收料通知单的哪个分录、原收货多少、更正后多少"。</p>
 </div>
 
+<h4>推送前置条件</h4>
+<ol>
+  <li>退料组织（表头 <code>FStockOrgId</code>）编码为 <mark class="key">"102"</mark>；</li>
+  <li>分录物料在 <code>T_BD_MATERIALPRODUCE</code>（生产页签）下存在拣货仓库（<code>FPICKSTOCKID</code> → <code>T_BD_STOCK.FNUMBER</code>）为 <mark class="key">"2010"</mark> 的行。</li>
+</ol>
+
+<div class="callout">
+<strong>ID 口径（关键）：</strong>报文的 <code>FID</code> / <code>FBillNo</code> / 分录 <code>FEntryID</code> 全部指向<strong>上游收料通知单</strong>而非退料单自身：<br>
+· <code>FID</code> = 关联子表 <code>FPURMRBENTRY_Link</code> 的 <code>SBillId</code>（收料通知单表头内码）；<br>
+· <code>FBillNo</code> = 按该 FID 回查 <code>T_PUR_RECEIVE.FBillNo</code>；<br>
+· 分录 <code>FEntryID</code> = 关联子表的 <code>SId</code>（收料通知单分录内码）。<br>
+关联行集合键名是 <code>FPURMRBENTRY_Link</code>（<strong>PURMRB</strong>，不是 PURRB，写错会静默取不到关联行导致报文 ID 全为 0）。
+</div>
+
+<h4>数量计算与过滤</h4>
+<ul>
+  <li><code>FOldQty</code>：按 <code>SId</code> 批量回查 <code>T_PUR_RECEIVEENTRY.FACTRECEIVEQTY</code>（原实际收货数量）</li>
+  <li><code>FActReceiveQty</code> = <code>max(FOldQty - 本次退料数量, 0)</code>；本次退料数量取 <code>MRAPPQTY</code></li>
+  <li>只推送仓库编码为 2010 的分录；取不到 <code>SId</code> 的分录跳过</li>
+  <li><code>RequestNo</code> 格式 <code>ERP-ADJ-yyyyMMdd-HHmm</code>，作为推送幂等键</li>
+</ul>
+
+<h4>涉及文件</h4>
 <div class="table-wrap">
 <table>
 <tr><th>文件</th><th>类型</th><th>说明</th></tr>
+<tr><td><code>PurMtrlReturnPushService.cs</code></td><td>公共服务</td><td>NeedPushWms 判断、ADJUST_QTY 报文组装、收料单数量/编号回查</td></tr>
 <tr><td><code>PushPurMtrlReturnAppToWMS.cs</code></td><td>AbstractBillPlugIn</td><td>单张审核后推送 WMS</td></tr>
-<tr><td><code>PurMtrlReturnAppSaveRequestModel.cs</code></td><td>模型</td><td>退料申请单保存报文</td></tr>
+<tr><td><code>PushPurMtrlReturnListToWMS.cs</code></td><td>AbstractListPlugIn</td><td>列表勾选后执行 PushWMS 操作批量推送</td></tr>
+<tr><td><code>PurMtrlReturnSaveOpServicePlugIn.cs</code></td><td>AbstractOperationServicePlugIn</td><td>保存操作服务插件，覆盖所有保存入口</td></tr>
+<tr><td><code>PurMtrlReturnAppSaveRequestModel.cs</code></td><td>模型</td><td>ADJUST_QTY 精简报文结构</td></tr>
 </table>
 </div>
 
@@ -425,11 +464,11 @@ SRM: [返回结果]</code></pre>
 <table>
 <tr><th>配置项</th><th>地址</th><th>状态</th></tr>
 <tr><td>WmsReceiveBillApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/purchaseReceipt/push</code></td><td>✅ 已配置</td></tr>
-<tr><td>WmsPurMtrlReturnApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/purchaseReturn/push</code></td><td>✅ 已配置</td></tr>
+<tr><td>WmsPurMtrlReturnApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/purchaseReceipt/adjust</code></td><td>✅ 已配置</td></tr>
 <tr><td>WmsPrdInStockApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/productionInstock/push</code></td><td>✅ 已配置</td></tr>
 <tr><td>WmsPrdReportFinApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/semiProductReportIn/push</code></td><td>✅ 已配置</td></tr>
 <tr><td>WmsOutStockApplyApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/otherOutbound/push</code></td><td>⚠️ 占位</td></tr>
-<tr><td>WmsTransferApplyApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/transferOutbound/push</code></td><td>⚠️ 占位</td></tr>
+<tr><td>WmsTransferApplyApiUrl</td><td><code>http://192.168.15.20:8081/prod-api/api/upperSystem/transferOutbound/push</code></td><td>✅ 已配置</td></tr>
 <tr><td>SrmApiUrl</td><td><code>http://192.168.1.151:9527/scm-webservice/api/order/OrderApiServiceImplService</code></td><td>✅ 已配置</td></tr>
 </table>
 </div>
@@ -540,8 +579,11 @@ SRM: [返回结果]</code></pre>
 │   │   ├── PushPrdReturnMtrlToWMS.cs
 │   │   └── PrdReturnMtrlSaveRequestModel.cs
 │   │
-│   └── PurMtrlReturnApp/                 # 退料申请单 (PUR_MRAPP)
+│   └── PurMtrlReturnApp/                 # 采购退料单 (PUR_MRB)
+│       ├── PurMtrlReturnPushService.cs
 │       ├── PushPurMtrlReturnAppToWMS.cs
+│       ├── PushPurMtrlReturnListToWMS.cs
+│       ├── PurMtrlReturnSaveOpServicePlugIn.cs
 │       └── PurMtrlReturnAppSaveRequestModel.cs
 │
 ├── ConvertPlugIn/
@@ -554,7 +596,7 @@ SRM: [返回结果]</code></pre>
     └── PayApplySubmitOpServicePlugIn.cs   # 付款摘要生成</code></pre>
 
 <footer>
-<p>Ben.HL.Bill.BusinessPlugIn 项目技术文档 · 生成日期：2026-12-19</p>
+<p>Ben.HL.Bill.BusinessPlugIn 项目技术文档 · 生成日期：2026-12-19 · 最后更新：2026-12-24（采购退料单 PUR_MRB ADJUST_QTY 推送、调拨申请单审核推送说明）</p>
 <p>目标平台：金蝶云星空 (Kingdee K3Cloud/BOS) · .NET Framework 4.8</p>
 </footer>
 
